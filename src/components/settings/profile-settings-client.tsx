@@ -3,8 +3,9 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { CheckCircle2, AlertTriangle, Loader2 } from "lucide-react";
+import { CheckCircle2, AlertTriangle, Loader2, Download, Smartphone, LogOut } from "lucide-react";
 import type { AuthenticatedUser } from "@/lib/auth";
+import { usePwa } from "@/components/pwa/pwa-provider";
 import {
   changePasswordAction,
   updateProfileAction,
@@ -46,6 +47,14 @@ export function ProfileSettingsClient({ user }: { user: AuthenticatedUser }) {
   const [currentPassword, setCurrentPassword] = React.useState("");
   const [newPassword, setNewPassword] = React.useState("");
   const [savingPassword, setSavingPassword] = React.useState(false);
+  const { isStandalone, isIOS, canPromptNatively, triggerInstall } = usePwa();
+
+  async function handleSignOut() {
+    await fetch("/api/auth/logout", { method: "POST" });
+    toast.success("Signed out");
+    router.push("/login");
+    router.refresh();
+  }
 
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
@@ -238,6 +247,61 @@ export function ProfileSettingsClient({ user }: { user: AuthenticatedUser }) {
             </Button>
           </CardContent>
         </form>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Smartphone className="h-4 w-4 text-primary" />
+            Install HytteHub App
+          </CardTitle>
+          <CardDescription>
+            Install HytteHub on your phone, tablet, or computer for quick home-screen access.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          {isStandalone ? (
+            <div className="flex items-center gap-2 text-sm text-foreground">
+              <Badge variant="success">Installed</Badge>
+              <span>Running in standalone app mode.</span>
+            </div>
+          ) : canPromptNatively || isIOS ? (
+            <>
+              <p className="text-sm text-muted-foreground">
+                {isIOS
+                  ? "Use Safari's Share menu to add HytteHub to your Home Screen."
+                  : "Download HytteHub directly to your device for an app-like experience."}
+              </p>
+              <Button type="button" onClick={() => void triggerInstall()}>
+                <Download className="h-4 w-4" />
+                {isIOS ? "How to Install" : "Install App"}
+              </Button>
+            </>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              Open your browser menu (or address bar install icon) and choose{" "}
+              <strong>Install HytteHub</strong> or <strong>Add to Home Screen</strong>.
+            </p>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card className="lg:hidden">
+        <CardContent className="pt-6 flex items-center justify-between gap-4">
+          <div>
+            <p className="text-sm font-medium">Session</p>
+            <p className="text-xs text-muted-foreground">Signed in as {user.email}</p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={handleSignOut}
+            className="text-destructive hover:text-destructive"
+          >
+            <LogOut className="h-4 w-4" />
+            Sign out
+          </Button>
+        </CardContent>
       </Card>
     </div>
   );

@@ -11,7 +11,10 @@ export default async function TripMembersPage({
   const user = await requirePageUser();
   const { tripId } = await params;
   const { role } = await requireTripAccess(tripId, user.id, "viewer");
-  const { members, invitations } = await getTripMembers(tripId, user.id);
+  const { members, invitations, shareInvite } = await getTripMembers(
+    tripId,
+    user.id
+  );
 
   return (
     <MembersClient
@@ -20,6 +23,7 @@ export default async function TripMembersPage({
       actorRole={role}
       members={members}
       invitations={invitations}
+      shareInvite={shareInvite}
       timezone={user.timezone}
     />
   );

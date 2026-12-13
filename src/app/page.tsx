@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { getSessionUser } from "@/lib/auth";
 import { Button } from "@/components/ui/button";
+import { InstallAppButton } from "@/components/pwa/pwa-provider";
 
 export default async function HomePage() {
   const user = await getSessionUser();
@@ -26,7 +27,8 @@ export default async function HomePage() {
             HytteHub
           </Link>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3">
+            <InstallAppButton variant="ghost" size="sm" label="Install" />
             {user ? (
               <Button asChild>
                 <Link href="/dashboard">

@@ -33,4 +33,26 @@ test.describe("HytteHub Public & Auth Protection Smoke Tests", () => {
       page.getByRole("heading", { name: /reset password/i })
     ).toBeVisible();
   });
+
+  test("PWA manifest, service worker, and offline page are served", async ({
+    request,
+  }) => {
+    const manifestRes = await request.get("/manifest.webmanifest");
+    expect(manifestRes.status()).toBe(200);
+    const manifest = await manifestRes.json();
+    expect(manifest.short_name).toBe("HytteHub");
+    expect(manifest.display).toBe("standalone");
+    expect(manifest.start_url).toBe("/dashboard");
+    expect(Array.isArray(manifest.icons)).toBe(true);
+    expect(manifest.icons.length).toBeGreaterThanOrEqual(2);
+
+    const swRes = await request.get("/sw.js");
+    expect(swRes.status()).toBe(200);
+    expect(swRes.headers()["content-type"]).toContain("application/javascript");
+    expect(swRes.headers()["cache-control"]).toContain("no-cache");
+
+    const offlineRes = await request.get("/offline.html");
+    expect(offlineRes.status()).toBe(200);
+    expect(await offlineRes.text()).toContain("HytteHub");
+  });
 });

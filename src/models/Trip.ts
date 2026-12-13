@@ -22,6 +22,9 @@ export interface ITrip extends Document {
   estimatedBudgetMinor: number;
   currency: SupportedCurrency;
   status: TripStatus;
+  shareInviteCode?: string;
+  shareInviteEnabled?: boolean;
+  shareInviteRole?: "member" | "viewer";
   archivedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -50,6 +53,13 @@ const TripSchema = new Schema<ITrip>(
       enum: TRIP_STATUSES,
       default: "planning",
       index: true,
+    },
+    shareInviteCode: { type: String, trim: true, unique: true, sparse: true },
+    shareInviteEnabled: { type: Boolean, default: false },
+    shareInviteRole: {
+      type: String,
+      enum: ["member", "viewer"],
+      default: "member",
     },
     archivedAt: { type: Date },
   },

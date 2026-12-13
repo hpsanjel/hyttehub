@@ -15,6 +15,7 @@ import { TripMember } from "@/models/TripMember";
 import { Trip } from "@/models/Trip";
 import { sendVerificationEmail } from "@/lib/email";
 import { recordAuditLog } from "@/lib/audit";
+import { joinTripByShareCode } from "@/lib/services/trip-service";
 
 export async function POST(request: NextRequest) {
   try {
@@ -36,7 +37,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { name, email, password, inviteToken } = parsed.data;
+    const { name, email, password, inviteToken, shareCode } = parsed.data;
     await connectDB();
 
     const existing = await User.findOne({ email }).select("_id").lean();
@@ -103,6 +104,19 @@ export async function POST(request: NextRequest) {
             metadata: { role: invite.role },
           });
         }
+      }
+    }
+
+    if (!joinedTripId && shareCode) {
+      try {
+        const joined = await joinTripByShareCode(
+          shareCode,
+          user._id.toString(),
+          user.name
+        );
+        joinedTripId = joined.tripId;
+      } catch {
+        // Ignore invalid/disabled share code so user registration still succeeds
       }
     }
 

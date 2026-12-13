@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { requireUser } from "@/lib/auth";
 import {
   archiveTrip,
+  configureTripShareInvite,
   createTrip,
   deleteTrip,
   inviteMember,
@@ -95,6 +96,26 @@ export async function updateMemberRoleAction(tripId: string, input: unknown) {
     return { ok: true };
   } catch (err) {
     return { error: err instanceof Error ? err.message : "Unable to update role" };
+  }
+}
+
+export async function updateShareInviteAction(tripId: string, input: unknown) {
+  try {
+    const user = await requireUser();
+    const shareInvite = await configureTripShareInvite(
+      tripId,
+      user.id,
+      user.name,
+      input
+    );
+    revalidatePath(`/trips/${tripId}/members`);
+    revalidatePath(`/trips/${tripId}/activity`);
+    return { ok: true, shareInvite };
+  } catch (err) {
+    return {
+      error:
+        err instanceof Error ? err.message : "Unable to update share invite link",
+    };
   }
 }
 

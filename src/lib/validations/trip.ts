@@ -54,3 +54,9 @@ export const updateMemberRoleSchema = z.object({
   memberUserId: z.string().min(1),
   role: z.enum(TRIP_ROLES),
 });
+
+export const shareInviteConfigSchema = z.object({
+  enabled: z.boolean().optional(),
+  role: z.enum(["member", "viewer"]).optional(),
+  regenerate: z.boolean().optional(),
+});

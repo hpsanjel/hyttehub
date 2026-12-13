@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#244b3c" />
+    <title>Offline | HytteHub</title>
+    <style>
+      :root {
+        --bg: #f7f8f5;
+        --fg: #202923;
+        --card: #ffffff;
+        --primary: #244b3c;
+        --primary-fg: #f7f8f5;
+        --muted: #68736c;
+        --border: #dde4de;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        background: var(--bg);
+        color: var(--fg);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+      .card {
+        width: 100%;
+        max-width: 420px;
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 20px;
+        padding: 28px;
+        text-align: center;
+        box-shadow: 0 4px 20px rgba(32, 41, 35, 0.06);
+      }
+      .icon {
+        width: 56px;
+        height: 56px;
+        margin: 0 auto 16px;
+        border-radius: 14px;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 20px;
+        line-height: 1.3;
+      }
+      p {
+        margin: 0 0 20px;
+        font-size: 14px;
+        line-height: 1.5;
+        color: var(--muted);
+      }
+      button {
+        appearance: none;
+        border: 0;
+        border-radius: 12px;
+        background: var(--primary);
+        color: var(--primary-fg);
+        font-size: 14px;
+        font-weight: 600;
+        padding: 12px 20px;
+        cursor: pointer;
+        width: 100%;
+      }
+      button:active {
+        opacity: 0.9;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <img src="/icons/icon-192x192.png" alt="HytteHub" class="icon" />
+      <h1>You&rsquo;re currently offline</h1>
+      <p>
+        Out in the mountains with weak signal? Reconnect to Wi-Fi or mobile data and tap below to reload HytteHub.
+      </p>
+      <button type="button" onclick="window.location.reload()">Try again</button>
+    </div>
+  </body>
+</html>

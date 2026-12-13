@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import mongoose from "mongoose";
 import { connectDB } from "@/lib/mongodb";
 import { generateSecureToken, hashToken } from "@/lib/auth";
@@ -14,6 +15,7 @@ import { parseDateOnly } from "@/lib/utils/dates";
 import { parseToMinorUnits } from "@/lib/utils/money";
 import {
   inviteMemberSchema,
+  shareInviteConfigSchema,
   tripCreateSchema,
   tripUpdateSchema,
   updateMemberRoleSchema,
@@ -39,6 +41,18 @@ import { FileModel } from "@/models/File";
 import { Notification } from "@/models/Notification";
 import { ActivityLog } from "@/models/ActivityLog";
 import type { TripRole } from "@/constants";
+
+function getAppBaseUrl() {
+  return (
+    process.env.NEXT_PUBLIC_APP_URL ||
+    process.env.AUTH_URL ||
+    "http://localhost:3000"
+  ).replace(/\/$/, "");
+}
+
+function generateShareCode() {
+  return crypto.randomBytes(16).toString("base64url");
+}
 
 export async function listUserTrips(userId: string) {
   await connectDB();
@@ -332,12 +346,7 @@ export async function inviteMember(
     expiresAt,
   });
 
-  const appUrl = (
-    process.env.NEXT_PUBLIC_APP_URL ||
-    process.env.AUTH_URL ||
-    "http://localhost:3000"
-  ).replace(/\/$/, "");
-  const inviteUrl = `${appUrl}/invite/${rawToken}`;
+  const inviteUrl = `${getAppBaseUrl()}/invite/${rawToken}`;
 
   await sendInvitationEmail({
     to: email,
@@ -444,6 +453,158 @@ export async function acceptInvitation(
   });
 
   return { tripId: invite.tripId.toString(), tripName: trip.name };
+}
+
+export async function configureTripShareInvite(
+  tripId: string,
+  actorId: string,
+  actorName: string,
+  rawInput: unknown
+) {
+  const { trip, role } = await requireTripAccess(tripId, actorId, "admin");
+  if (!canManageMembers(role)) {
+    throw new AuthorizationError("Insufficient permissions to manage invite links", 403);
+  }
+  if (trip.status === "archived") {
+    throw new Error("Cannot enable invite links on an archived trip");
+  }
+
+  const parsed = shareInviteConfigSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    throw new Error(parsed.error.issues[0]?.message || "Invalid share link settings");
+  }
+
+  const { enabled, role: targetRole, regenerate } = parsed.data;
+  if (typeof enabled === "boolean") {
+    trip.shareInviteEnabled = enabled;
+  }
+  if (targetRole) {
+    trip.shareInviteRole = targetRole;
+  }
+  if (regenerate || (trip.shareInviteEnabled && !trip.shareInviteCode)) {
+    trip.shareInviteCode = generateShareCode();
+  }
+
+  await trip.save();
+
+  const shareRole = trip.shareInviteRole || "member";
+  const shareUrl = trip.shareInviteCode
+    ? `${getAppBaseUrl()}/join/${trip.shareInviteCode}`
+    : null;
+
+  await recordAuditLog({
+    tripId,
+    actorId,
+    actorNameSnapshot: actorName,
+    actionType: "share_invite_updated",
+    entityType: "trip",
+    entityId: tripId,
+    description: trip.shareInviteEnabled
+      ? `${actorName} ${regenerate ? "regenerated" : "enabled"} public share invite link (${shareRole})`
+      : `${actorName} disabled public share invite link`,
+    metadata: {
+      enabled: Boolean(trip.shareInviteEnabled),
+      role: shareRole,
+    },
+  });
+
+  return {
+    enabled: Boolean(trip.shareInviteEnabled),
+    code: trip.shareInviteCode || null,
+    role: shareRole,
+    shareUrl,
+  };
+}
+
+export async function getShareInviteDetails(rawCode: string) {
+  const code = rawCode.trim();
+  if (!code) return null;
+
+  await connectDB();
+  const trip = await Trip.findOne({
+    shareInviteCode: code,
+    shareInviteEnabled: true,
+    status: { $ne: "archived" },
+  })
+    .select("name destination startDate endDate shareInviteRole")
+    .lean();
+
+  if (!trip) return null;
+
+  const memberCount = await TripMember.countDocuments({ tripId: trip._id });
+
+  return {
+    tripId: trip._id.toString(),
+    tripName: trip.name,
+    destination: trip.destination,
+    startDate: trip.startDate.toISOString(),
+    endDate: trip.endDate.toISOString(),
+    role: (trip.shareInviteRole || "member") as "member" | "viewer",
+    memberCount,
+  };
+}
+
+export async function joinTripByShareCode(
+  rawCode: string,
+  userId: string,
+  userName: string
+) {
+  const code = rawCode.trim();
+  if (!code) {
+    throw new Error("Invalid invite link");
+  }
+
+  await connectDB();
+  const trip = await Trip.findOne({
+    shareInviteCode: code,
+    shareInviteEnabled: true,
+  }).select("name status shareInviteRole ownerId");
+
+  if (!trip) {
+    throw new Error("This invite link is invalid or has been turned off");
+  }
+  if (trip.status === "archived") {
+    throw new Error("This trip has been archived and is no longer accepting new members");
+  }
+
+  const existingMember = await TripMember.findOne({
+    tripId: trip._id,
+    userId,
+  }).lean();
+
+  if (existingMember) {
+    return {
+      tripId: trip._id.toString(),
+      tripName: trip.name,
+      alreadyMember: true,
+    };
+  }
+
+  const assignedRole = trip.shareInviteRole || "member";
+  await TripMember.create({
+    tripId: trip._id,
+    userId,
+    role: assignedRole,
+    invitedBy: trip.ownerId,
+    joinedAt: new Date(),
+  });
+
+  await recordAuditLog({
+    tripId: trip._id.toString(),
+    actorId: userId,
+    actorNameSnapshot: userName,
+    actionType: "member_joined",
+    entityType: "trip_member",
+    entityId: userId,
+    description: `${userName} joined "${trip.name}" via shareable invite link`,
+    metadata: { role: assignedRole, via: "share_link" },
+  });
+
+  return {
+    tripId: trip._id.toString(),
+    tripName: trip.name,
+    alreadyMember: false,
+  };
 }
 
 export async function revokeInvitation(
@@ -576,7 +737,7 @@ export async function removeMember(
 }
 
 export async function getTripMembers(tripId: string, userId: string) {
-  await requireTripAccess(tripId, userId, "viewer");
+  const { trip, role } = await requireTripAccess(tripId, userId, "viewer");
   const members = await TripMember.find({ tripId })
     .populate("userId", "name email avatarUrl")
     .sort({ joinedAt: 1 })
@@ -586,7 +747,19 @@ export async function getTripMembers(tripId: string, userId: string) {
     .sort({ createdAt: -1 })
     .lean();
 
+  const shareInvite = canManageMembers(role)
+    ? {
+        enabled: Boolean(trip.shareInviteEnabled),
+        code: trip.shareInviteCode || null,
+        role: (trip.shareInviteRole || "member") as "member" | "viewer",
+        shareUrl: trip.shareInviteCode
+          ? `${getAppBaseUrl()}/join/${trip.shareInviteCode}`
+          : null,
+      }
+    : null;
+
   return {
+    shareInvite,
     members: members.map((m) => {
       const u = m.userId as unknown as {
         _id: mongoose.Types.ObjectId;

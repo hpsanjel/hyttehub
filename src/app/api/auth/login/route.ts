@@ -10,6 +10,7 @@ import { checkRateLimit } from "@/lib/utils/rate-limit";
 import { User } from "@/models/User";
 import { TripMember } from "@/models/TripMember";
 import { recordAuditLog } from "@/lib/audit";
+import { joinTripByShareCode } from "@/lib/services/trip-service";
 
 export async function POST(request: NextRequest) {
   try {
@@ -23,7 +24,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { email, password } = parsed.data;
+    const { email, password, shareCode } = parsed.data;
     const rate = checkRateLimit(`login:${ip}:${email}`, 12, 15 * 60 * 1000);
     if (!rate.allowed) {
       return NextResponse.json(
@@ -87,6 +88,20 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    let joinedTripId: string | undefined;
+    if (shareCode) {
+      try {
+        const joined = await joinTripByShareCode(
+          shareCode,
+          user._id.toString(),
+          user.name
+        );
+        joinedTripId = joined.tripId;
+      } catch {
+        // Ignore invalid/disabled share code on sign in
+      }
+    }
+
     return NextResponse.json({
       user: {
         id: user._id.toString(),
@@ -95,6 +110,7 @@ export async function POST(request: NextRequest) {
         emailVerified: user.emailVerified,
         avatarUrl: user.avatarUrl,
       },
+      joinedTripId,
     });
   } catch (err) {
     console.error("[Auth Login Error]", err);

@@ -11,8 +11,11 @@ import { AuthorizationError, requireTripAccess } from "@/lib/permissions";
 import {
   acceptInvitation,
   archiveTrip,
+  configureTripShareInvite,
   createTrip,
+  getShareInviteDetails,
   inviteMember,
+  joinTripByShareCode,
   removeMember,
 } from "@/lib/services/trip-service";
 import {
@@ -290,5 +293,78 @@ describe("HytteHub Core Backend Integration", () => {
     expect(logs.some((l) => l.actionType === "expense_submitted")).toBe(true);
     expect(logs.some((l) => l.actionType === "settlement_recorded")).toBe(true);
     expect(logs.some((l) => l.actionType === "poll_vote_submitted")).toBe(true);
+  });
+
+  it("supports public shareable invite links with role selection, reset, and disable", async () => {
+    const owner = await User.create({
+      name: "Kari",
+      email: "kari@test.no",
+      passwordHash: await hashPassword("Pass1234!"),
+      emailVerified: true,
+    });
+    const joiner = await User.create({
+      name: "Ole",
+      email: "ole@test.no",
+      passwordHash: await hashPassword("Pass1234!"),
+      emailVerified: true,
+    });
+
+    const trip = await createTrip(owner._id.toString(), owner.name, {
+      name: "Geilo Cabin",
+      destination: "Geilo",
+      startDate: "2027-06-10",
+      endDate: "2027-06-13",
+      estimatedBudget: "3000",
+      currency: "NOK",
+    });
+
+    const enabled = await configureTripShareInvite(
+      trip.id,
+      owner._id.toString(),
+      owner.name,
+      { enabled: true, role: "member" }
+    );
+    expect(enabled.enabled).toBe(true);
+    expect(enabled.code).toBeTruthy();
+
+    const details = await getShareInviteDetails(enabled.code!);
+    expect(details?.tripName).toBe("Geilo Cabin");
+    expect(details?.role).toBe("member");
+
+    const joined = await joinTripByShareCode(
+      enabled.code!,
+      joiner._id.toString(),
+      joiner.name
+    );
+    expect(joined.tripId).toBe(trip.id);
+    expect(joined.alreadyMember).toBe(false);
+
+    // Re-joining via link is idempotent
+    const rejoined = await joinTripByShareCode(
+      enabled.code!,
+      joiner._id.toString(),
+      joiner.name
+    );
+    expect(rejoined.alreadyMember).toBe(true);
+
+    // Regenerating invalidates old code
+    const rotated = await configureTripShareInvite(
+      trip.id,
+      owner._id.toString(),
+      owner.name,
+      { enabled: true, regenerate: true }
+    );
+    expect(rotated.code).not.toBe(enabled.code);
+    expect(await getShareInviteDetails(enabled.code!)).toBeNull();
+    expect(await getShareInviteDetails(rotated.code!)).not.toBeNull();
+
+    // Disabling prevents further joins
+    await configureTripShareInvite(trip.id, owner._id.toString(), owner.name, {
+      enabled: false,
+    });
+    expect(await getShareInviteDetails(rotated.code!)).toBeNull();
+    await expect(
+      joinTripByShareCode(rotated.code!, owner._id.toString(), owner.name)
+    ).rejects.toThrow("invalid or has been turned off");
   });
 });

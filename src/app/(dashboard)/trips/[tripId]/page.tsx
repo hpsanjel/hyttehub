@@ -170,7 +170,7 @@ export default async function TripOverviewPage({
               href={`/trips/${tripId}/members`}
               className="text-xs text-primary hover:underline"
             >
-              Manage
+              Invite / Manage
             </Link>
           </CardHeader>
           <CardContent className="space-y-2.5">

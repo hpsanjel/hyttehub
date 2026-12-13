@@ -3,13 +3,25 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { UserPlus, Copy, Trash2, Loader2, Mail, Shield } from "lucide-react";
+import {
+  UserPlus,
+  Copy,
+  Trash2,
+  Loader2,
+  Mail,
+  Shield,
+  Link2,
+  RefreshCw,
+  Share2,
+  PowerOff,
+} from "lucide-react";
 import { TRIP_ROLES, type TripRole } from "@/constants";
 import {
   inviteMemberAction,
   removeMemberAction,
   revokeInvitationAction,
   updateMemberRoleAction,
+  updateShareInviteAction,
 } from "@/actions/trips";
 import { canManageMembers } from "@/lib/roles";
 import { formatTimestamp } from "@/lib/utils/dates";
@@ -41,12 +53,22 @@ interface InvitationDTO {
   createdAt: string;
 }
 
+const noopSubscribe = () => () => {};
+
+interface ShareInviteDTO {
+  enabled: boolean;
+  code: string | null;
+  role: "member" | "viewer";
+  shareUrl: string | null;
+}
+
 export function MembersClient({
   tripId,
   currentUserId,
   actorRole,
   members,
   invitations,
+  shareInvite: initialShareInvite,
   timezone,
 }: {
   tripId: string;
@@ -54,10 +76,19 @@ export function MembersClient({
   actorRole: TripRole;
   members: MemberDTO[];
   invitations: InvitationDTO[];
+  shareInvite: ShareInviteDTO | null;
   timezone: string;
 }) {
   const router = useRouter();
   const canManage = canManageMembers(actorRole);
+
+  const [shareInvite, setShareInvite] = React.useState<ShareInviteDTO | null>(
+    initialShareInvite
+  );
+  const [shareRole, setShareRole] = React.useState<"member" | "viewer">(
+    initialShareInvite?.role || "member"
+  );
+  const [updatingShare, setUpdatingShare] = React.useState(false);
 
   const [email, setEmail] = React.useState("");
   const [role, setRole] = React.useState<TripRole>("member");
@@ -65,6 +96,67 @@ export function MembersClient({
   const [lastInviteUrl, setLastInviteUrl] = React.useState("");
   const [removingUser, setRemovingUser] = React.useState<MemberDTO | null>(null);
   const [removing, setRemoving] = React.useState(false);
+
+  const origin = React.useSyncExternalStore(
+    noopSubscribe,
+    () => window.location.origin,
+    () => ""
+  );
+  const liveShareUrl = shareInvite?.code
+    ? origin
+      ? `${origin}/join/${shareInvite.code}`
+      : shareInvite.shareUrl || `/join/${shareInvite.code}`
+    : "";
+
+  async function handleShareConfig(payload: {
+    enabled?: boolean;
+    role?: "member" | "viewer";
+    regenerate?: boolean;
+  }) {
+    setUpdatingShare(true);
+    try {
+      const res = await updateShareInviteAction(tripId, payload);
+      if ("error" in res && res.error) {
+        toast.error(res.error);
+        return;
+      }
+      if ("shareInvite" in res && res.shareInvite) {
+        setShareInvite(res.shareInvite);
+        setShareRole(res.shareInvite.role);
+      }
+      if (payload.regenerate) {
+        toast.success("New shareable invite link generated");
+      } else if (payload.enabled === true) {
+        toast.success("Shareable invite link is ready");
+      } else if (payload.enabled === false) {
+        toast.success("Shareable invite link turned off");
+      } else if (payload.role) {
+        toast.success("Default role updated");
+      }
+      router.refresh();
+    } finally {
+      setUpdatingShare(false);
+    }
+  }
+
+  async function handleNativeShare() {
+    if (!liveShareUrl) return;
+    if (typeof navigator !== "undefined" && navigator.share) {
+      try {
+        await navigator.share({
+          title: "Join our HytteHub trip",
+          text: "Tap this link to join our cabin trip on HytteHub:",
+          url: liveShareUrl,
+        });
+        return;
+      } catch {
+        // User cancelled or share failed; fall back to copy if needed
+        return;
+      }
+    }
+    await navigator.clipboard.writeText(liveShareUrl);
+    toast.success("Invite link copied");
+  }
 
   const availableInviteRoles =
     actorRole === "owner"
@@ -134,68 +226,201 @@ export function MembersClient({
   return (
     <div className="space-y-6">
       {canManage ? (
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <UserPlus className="h-5 w-5 text-primary" />
-              Invite Members
-            </CardTitle>
-            <CardDescription>
-              Invite friends or family to this private trip. Invitations expire after 7 days.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <form onSubmit={handleInvite} className="grid gap-3 sm:grid-cols-[1fr_160px_auto] items-end">
-              <div className="space-y-1.5">
-                <Label htmlFor="invite-email">Email address</Label>
-                <Input
-                  id="invite-email"
-                  type="email"
-                  placeholder="ingrid@example.no"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  required
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="invite-role">Role</Label>
-                <Select
-                  id="invite-role"
-                  value={role}
-                  onChange={(e) => setRole(e.target.value as TripRole)}
-                >
-                  {availableInviteRoles.map((r) => (
-                    <option key={r} value={r}>
-                      {r.charAt(0).toUpperCase() + r.slice(1)}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-              <Button type="submit" disabled={inviting}>
-                {inviting ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-                Send Invite
-              </Button>
-            </form>
+        <div className="space-y-6">
+          <Card className="border-primary/20">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Link2 className="h-5 w-5 text-primary" />
+                Shareable Invite Link
+              </CardTitle>
+              <CardDescription>
+                Share one public link in WhatsApp, SMS, or Messenger. Anyone who
+                clicks it can sign in or create an account and join immediately.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {shareInvite?.enabled && liveShareUrl ? (
+                <>
+                  <div className="rounded-xl border border-border bg-secondary/40 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <span className="truncate font-mono text-xs text-foreground">
+                      {liveShareUrl}
+                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => {
+                          navigator.clipboard.writeText(liveShareUrl);
+                          toast.success("Shareable invite link copied");
+                        }}
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                        Copy Link
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={handleNativeShare}
+                      >
+                        <Share2 className="h-3.5 w-3.5" />
+                        Share
+                      </Button>
+                    </div>
+                  </div>
 
-            {lastInviteUrl ? (
-              <div className="rounded-xl border border-border bg-secondary/40 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-                <span className="truncate font-mono">{lastInviteUrl}</span>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    navigator.clipboard.writeText(lastInviteUrl);
-                    toast.success("Invite link copied");
-                  }}
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                  Copy link
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <div className="flex items-center gap-2">
+                      <Label
+                        htmlFor="share-role-active"
+                        className="text-xs text-muted-foreground whitespace-nowrap"
+                      >
+                        Joining role:
+                      </Label>
+                      <Select
+                        id="share-role-active"
+                        value={shareRole}
+                        disabled={updatingShare}
+                        onChange={(e) => {
+                          const next = e.target.value as "member" | "viewer";
+                          setShareRole(next);
+                          void handleShareConfig({ role: next });
+                        }}
+                        className="h-8 w-28 text-xs"
+                      >
+                        <option value="member">Member</option>
+                        <option value="viewer">Viewer</option>
+                      </Select>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={updatingShare}
+                        onClick={() =>
+                          void handleShareConfig({ enabled: true, regenerate: true })
+                        }
+                      >
+                        {updatingShare ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCw className="h-3.5 w-3.5" />
+                        )}
+                        New Link
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={updatingShare}
+                        onClick={() => void handleShareConfig({ enabled: false })}
+                        className="text-muted-foreground hover:text-destructive"
+                      >
+                        <PowerOff className="h-3.5 w-3.5" />
+                        Turn Off
+                      </Button>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+                  <div className="space-y-1.5 sm:w-44">
+                    <Label htmlFor="share-role-init">Role for joiners</Label>
+                    <Select
+                      id="share-role-init"
+                      value={shareRole}
+                      onChange={(e) =>
+                        setShareRole(e.target.value as "member" | "viewer")
+                      }
+                    >
+                      <option value="member">Member</option>
+                      <option value="viewer">Viewer</option>
+                    </Select>
+                  </div>
+                  <Button
+                    type="button"
+                    disabled={updatingShare}
+                    onClick={() =>
+                      void handleShareConfig({ enabled: true, role: shareRole })
+                    }
+                  >
+                    {updatingShare ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Link2 className="h-4 w-4" />
+                    )}
+                    Create Shareable Link
+                  </Button>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <UserPlus className="h-5 w-5 text-primary" />
+                Invite by Email
+              </CardTitle>
+              <CardDescription>
+                Or send a direct email invitation for a specific role (expires after 7 days).
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <form onSubmit={handleInvite} className="grid gap-3 sm:grid-cols-[1fr_160px_auto] items-end">
+                <div className="space-y-1.5">
+                  <Label htmlFor="invite-email">Email address</Label>
+                  <Input
+                    id="invite-email"
+                    type="email"
+                    placeholder="ingrid@example.no"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="invite-role">Role</Label>
+                  <Select
+                    id="invite-role"
+                    value={role}
+                    onChange={(e) => setRole(e.target.value as TripRole)}
+                  >
+                    {availableInviteRoles.map((r) => (
+                      <option key={r} value={r}>
+                        {r.charAt(0).toUpperCase() + r.slice(1)}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <Button type="submit" variant="outline" disabled={inviting}>
+                  {inviting ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                  Send Email Invite
                 </Button>
-              </div>
-            ) : null}
-          </CardContent>
-        </Card>
+              </form>
+
+              {lastInviteUrl ? (
+                <div className="rounded-xl border border-border bg-secondary/40 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                  <span className="truncate font-mono">{lastInviteUrl}</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      navigator.clipboard.writeText(lastInviteUrl);
+                      toast.success("Invite link copied");
+                    }}
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    Copy link
+                  </Button>
+                </div>
+              ) : null}
+            </CardContent>
+          </Card>
+        </div>
       ) : null}
 
       <Card>
