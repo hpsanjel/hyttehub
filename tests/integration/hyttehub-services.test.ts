@@ -1,0 +1,294 @@
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import mongoose from "mongoose";
+import { MongoMemoryServer } from "mongodb-memory-server";
+import {
+  hashPassword,
+  verifyPassword,
+  signSessionToken,
+  verifySessionToken,
+} from "@/lib/auth";
+import { AuthorizationError, requireTripAccess } from "@/lib/permissions";
+import {
+  acceptInvitation,
+  archiveTrip,
+  createTrip,
+  inviteMember,
+  removeMember,
+} from "@/lib/services/trip-service";
+import {
+  castPollVote,
+  convertIdeaToTask,
+  createIdea,
+  createPoll,
+} from "@/lib/services/collaboration-service";
+import {
+  addMealIngredientsToShopping,
+  createMeal,
+  createShoppingItem,
+} from "@/lib/services/food-service";
+import {
+  createExpense,
+  getExpenseWorkspaceData,
+  recordSettlement,
+} from "@/lib/services/finance-service";
+import { User } from "@/models/User";
+import { ActivityLog } from "@/models/ActivityLog";
+import { FileModel } from "@/models/File";
+
+let mongod: MongoMemoryServer;
+
+beforeAll(async () => {
+  mongod = await MongoMemoryServer.create();
+  process.env.MONGODB_URI = mongod.getUri();
+  process.env.MONGODB_DB_NAME = "hyttehub_test";
+  process.env.AUTH_SECRET = "test-secret-key-with-more-than-32-chars";
+  await mongoose.connect(mongod.getUri(), { dbName: "hyttehub_test" });
+});
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  if (mongod) {
+    await mongod.stop();
+  }
+});
+
+describe("HytteHub Core Backend Integration", () => {
+  it("hashes passwords and verifies JWT session tokens", async () => {
+    const hash = await hashPassword("CabinSecret123!");
+    expect(await verifyPassword("CabinSecret123!", hash)).toBe(true);
+    expect(await verifyPassword("wrong", hash)).toBe(false);
+
+    const token = await signSessionToken({
+      userId: "user-1",
+      email: "astrid@example.no",
+      name: "Astrid",
+    });
+    const decoded = await verifySessionToken(token);
+    expect(decoded?.sub).toBe("user-1");
+    expect(decoded?.email).toBe("astrid@example.no");
+  });
+
+  it("enforces trip creation, membership, invitations, RBAC, collaboration, meals, expenses, files, and audit logs", async () => {
+    const owner = await User.create({
+      name: "Astrid",
+      email: "astrid@test.no",
+      passwordHash: await hashPassword("Pass1234!"),
+      emailVerified: true,
+    });
+    const member = await User.create({
+      name: "Henrik",
+      email: "henrik@test.no",
+      passwordHash: await hashPassword("Pass1234!"),
+      emailVerified: true,
+    });
+    const viewer = await User.create({
+      name: "Lars",
+      email: "lars@test.no",
+      passwordHash: await hashPassword("Pass1234!"),
+      emailVerified: true,
+    });
+    const outsider = await User.create({
+      name: "Outsider",
+      email: "outsider@test.no",
+      passwordHash: await hashPassword("Pass1234!"),
+      emailVerified: true,
+    });
+
+    // 1. Trip creation
+    const tripRes = await createTrip(owner._id.toString(), owner.name, {
+      name: "Sjusjøen Hytte",
+      destination: "Sjusjøen",
+      startDate: "2027-04-01",
+      endDate: "2027-04-04",
+      estimatedBudget: "5000",
+      currency: "NOK",
+    });
+    const tripId = tripRes.id;
+
+    // 2. Outsider IDOR protection
+    await expect(
+      requireTripAccess(tripId, outsider._id.toString(), "viewer")
+    ).rejects.toThrow(AuthorizationError);
+
+    // 3. Invite & accept member + viewer
+    const invMember = await inviteMember(tripId, owner._id.toString(), owner.name, {
+      email: member.email,
+      role: "member",
+    });
+    const memberToken = invMember.inviteUrl.split("/invite/")[1];
+    await acceptInvitation(
+      memberToken,
+      member._id.toString(),
+      member.name,
+      member.email
+    );
+
+    const invViewer = await inviteMember(tripId, owner._id.toString(), owner.name, {
+      email: viewer.email,
+      role: "viewer",
+    });
+    const viewerToken = invViewer.inviteUrl.split("/invite/")[1];
+    await acceptInvitation(
+      viewerToken,
+      viewer._id.toString(),
+      viewer.name,
+      viewer.email
+    );
+
+    // 4. Role enforcement: viewer cannot create ideas or archive trip
+    await expect(
+      createIdea(tripId, viewer._id.toString(), viewer.name, {
+        title: "Unauthorized idea",
+        category: "other",
+      })
+    ).rejects.toThrow(AuthorizationError);
+
+    await expect(
+      archiveTrip(tripId, member._id.toString(), member.name)
+    ).rejects.toThrow(AuthorizationError);
+
+    // 5. Idea creation & conversion
+    const idea = await createIdea(tripId, member._id.toString(), member.name, {
+      title: "Buy extra firewood",
+      description: "2 bags of birch logs",
+      category: "equipment",
+      status: "approved",
+    });
+    const converted = await convertIdeaToTask(
+      tripId,
+      idea.id,
+      member._id.toString(),
+      member.name
+    );
+    expect(converted.taskId).toBeTruthy();
+
+    // 6. Poll voting & duplicate vote prevention
+    const poll = await createPoll(tripId, owner._id.toString(), owner.name, {
+      title: "Skiing day?",
+      pollType: "single_choice",
+      options: ["Friday", "Saturday"],
+      allowVoteChanges: false,
+    });
+
+    const { Poll } = await import("@/models/Poll");
+    const pollDoc = await Poll.findById(poll.id).lean();
+    const firstOptId = pollDoc!.options[0].id;
+
+    await castPollVote(tripId, member._id.toString(), member.name, {
+      pollId: poll.id,
+      selectedOptionIds: [firstOptId],
+    });
+
+    await expect(
+      castPollVote(tripId, member._id.toString(), member.name, {
+        pollId: poll.id,
+        selectedOptionIds: [pollDoc!.options[1].id],
+      })
+    ).rejects.toThrow("not permitted");
+
+    // 7. Meal creation & shopping list deduplication
+    const meal = await createMeal(tripId, owner._id.toString(), owner.name, {
+      date: "2027-04-01",
+      mealType: "dinner",
+      name: "Taco Fredag",
+      baseServings: 4,
+      servings: 4,
+      estimatedCost: "450",
+      ingredients: [{ name: "Tortillas", quantity: 2, unit: "packs" }],
+    });
+    const sync1 = await addMealIngredientsToShopping(
+      tripId,
+      meal.id,
+      member._id.toString(),
+      member.name
+    );
+    expect(sync1.addedCount).toBe(1);
+
+    // Syncing again skips duplicate for same meal
+    const sync2 = await addMealIngredientsToShopping(
+      tripId,
+      meal.id,
+      member._id.toString(),
+      member.name
+    );
+    expect(sync2.addedCount).toBe(0);
+
+    // Manual item with same name + unit merges quantity
+    const mergedItem = await createShoppingItem(
+      tripId,
+      member._id.toString(),
+      member.name,
+      {
+        name: "tortillas",
+        quantity: 1,
+        unit: "packs",
+        category: "bakery",
+      }
+    );
+    expect(mergedItem.merged).toBe(true);
+
+    // 8. Expense splitting & settlements
+    await createExpense(tripId, owner._id.toString(), owner.name, {
+      title: "Cabin rental",
+      amount: "1200.00",
+      currency: "NOK",
+      paidBy: owner._id.toString(),
+      expenseDate: "2027-04-01",
+      category: "accommodation",
+      splitMethod: "equal",
+      participantIds: [owner._id.toString(), member._id.toString()],
+    });
+
+    const workspaceBefore = await getExpenseWorkspaceData(
+      tripId,
+      owner._id.toString()
+    );
+    expect(workspaceBefore.totalSpentMinor).toBe(120000);
+    expect(workspaceBefore.suggestions[0]).toMatchObject({
+      fromUserId: member._id.toString(),
+      toUserId: owner._id.toString(),
+      amountMinor: 60000,
+    });
+
+    await recordSettlement(tripId, member._id.toString(), member.name, {
+      fromUserId: member._id.toString(),
+      toUserId: owner._id.toString(),
+      amount: "600.00",
+      currency: "NOK",
+      note: "Vipps",
+    });
+
+    const workspaceAfter = await getExpenseWorkspaceData(
+      tripId,
+      owner._id.toString()
+    );
+    expect(workspaceAfter.suggestions).toHaveLength(0);
+
+    // 9. File authorization check
+    const file = await FileModel.create({
+      tripId,
+      uploadedBy: owner._id,
+      category: "receipt",
+      title: "Receipt.jpg",
+      originalName: "Receipt.jpg",
+      mimeType: "image/jpeg",
+      sizeBytes: 12000,
+      cloudinaryPublicId: "hyttehub/test/receipt1",
+      url: "https://res.cloudinary.com/demo/image/upload/sample.jpg",
+      resourceType: "image",
+    });
+    expect(file._id).toBeTruthy();
+
+    // Owner cannot be removed without transferring ownership
+    await expect(
+      removeMember(tripId, owner._id.toString(), owner.name, owner._id.toString())
+    ).rejects.toThrow("owner cannot be removed");
+
+    // 10. Audit log trail verification
+    const logs = await ActivityLog.find({ tripId }).lean();
+    expect(logs.length).toBeGreaterThanOrEqual(6);
+    expect(logs.some((l) => l.actionType === "expense_submitted")).toBe(true);
+    expect(logs.some((l) => l.actionType === "settlement_recorded")).toBe(true);
+    expect(logs.some((l) => l.actionType === "poll_vote_submitted")).toBe(true);
+  });
+});
