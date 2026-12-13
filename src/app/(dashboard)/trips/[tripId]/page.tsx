@@ -51,10 +51,44 @@ export default async function TripOverviewPage({
         )
       : 0;
 
+  const metrics = [
+    {
+      label: "Countdown",
+      value: countdownLabel,
+      meta: `${formatDateOnly(data.trip.startDate)} – ${formatDateOnly(data.trip.endDate)}`,
+      icon: Clock,
+      metaTone: "text-muted-foreground",
+    },
+    {
+      label: "Budget Spent",
+      value: formatCurrency(data.stats.totalSpentMinor, data.trip.currency),
+      meta: `Remaining: ${formatCurrency(remainingBudgetMinor, data.trip.currency)}`,
+      icon: Wallet,
+      metaTone:
+        remainingBudgetMinor < 0
+          ? "text-destructive font-medium"
+          : "text-muted-foreground",
+    },
+    {
+      label: "Shopping Progress",
+      value: `${shoppingPercent}%`,
+      meta: `${data.stats.purchasedShoppingCount} of ${data.stats.totalShoppingCount} items bought`,
+      icon: ShoppingCart,
+      metaTone: "text-muted-foreground",
+    },
+    {
+      label: "Meals Planned",
+      value: String(data.stats.mealsCount),
+      meta: `Est. food cost: ${formatCurrency(data.stats.mealEstimateMinor, data.trip.currency)}`,
+      icon: UtensilsCrossed,
+      metaTone: "text-muted-foreground",
+    },
+  ];
+
   return (
     <div className="space-y-6">
       {data.trip.coverImageUrl ? (
-        <div className="overflow-hidden rounded-2xl border border-border bg-card">
+        <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-xs">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src={data.trip.coverImageUrl}
@@ -66,69 +100,31 @@ export default async function TripOverviewPage({
 
       {/* Key metrics */}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <Card>
-          <CardContent className="p-5 flex items-start justify-between">
-            <div>
-              <p className="text-xs font-medium text-muted-foreground">Countdown</p>
-              <p className="text-xl font-bold mt-1">{countdownLabel}</p>
-              <p className="text-xs text-muted-foreground mt-1">
-                {formatDateOnly(data.trip.startDate)} – {formatDateOnly(data.trip.endDate)}
-              </p>
-            </div>
-            <span className="p-2.5 rounded-xl bg-secondary text-primary">
-              <Clock className="h-5 w-5" />
-            </span>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardContent className="p-5 flex items-start justify-between">
-            <div>
-              <p className="text-xs font-medium text-muted-foreground">Budget Spent</p>
-              <p className="text-xl font-bold mt-1">
-                {formatCurrency(data.stats.totalSpentMinor, data.trip.currency)}
-              </p>
-              <p className="text-xs text-muted-foreground mt-1">
-                Remaining:{" "}
-                {formatCurrency(remainingBudgetMinor, data.trip.currency)}
-              </p>
-            </div>
-            <span className="p-2.5 rounded-xl bg-secondary text-primary">
-              <Wallet className="h-5 w-5" />
-            </span>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardContent className="p-5 flex items-start justify-between">
-            <div>
-              <p className="text-xs font-medium text-muted-foreground">Shopping Progress</p>
-              <p className="text-xl font-bold mt-1">{shoppingPercent}%</p>
-              <p className="text-xs text-muted-foreground mt-1">
-                {data.stats.purchasedShoppingCount} of {data.stats.totalShoppingCount} items bought
-              </p>
-            </div>
-            <span className="p-2.5 rounded-xl bg-secondary text-primary">
-              <ShoppingCart className="h-5 w-5" />
-            </span>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardContent className="p-5 flex items-start justify-between">
-            <div>
-              <p className="text-xs font-medium text-muted-foreground">Meals Planned</p>
-              <p className="text-xl font-bold mt-1">{data.stats.mealsCount}</p>
-              <p className="text-xs text-muted-foreground mt-1">
-                Est. food cost:{" "}
-                {formatCurrency(data.stats.mealEstimateMinor, data.trip.currency)}
-              </p>
-            </div>
-            <span className="p-2.5 rounded-xl bg-secondary text-primary">
-              <UtensilsCrossed className="h-5 w-5" />
-            </span>
-          </CardContent>
-        </Card>
+        {metrics.map((metric) => {
+          const Icon = metric.icon;
+          return (
+            <Card key={metric.label} className="h-full">
+              <CardContent className="flex h-full flex-col justify-between gap-3 p-5 sm:p-5 sm:pt-5">
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    {metric.label}
+                  </p>
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-secondary text-primary">
+                    <Icon className="h-4 w-4" />
+                  </span>
+                </div>
+                <div className="space-y-1">
+                  <p className="text-lg sm:text-xl font-bold tracking-tight text-foreground tabular-nums leading-snug">
+                    {metric.value}
+                  </p>
+                  <p className={`text-xs leading-relaxed ${metric.metaTone}`}>
+                    {metric.meta}
+                  </p>
+                </div>
+              </CardContent>
+            </Card>
+          );
+        })}
       </div>
 
       {/* Trip details & participants */}
