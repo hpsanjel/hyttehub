@@ -126,6 +126,9 @@ export const SPLIT_METHODS = [
 ] as const;
 export type SplitMethod = (typeof SPLIT_METHODS)[number];
 
+export const EXPENSE_SCOPES = ["shared_pool", "personal", "specific"] as const;
+export type ExpenseScope = (typeof EXPENSE_SCOPES)[number];
+
 export const TASK_STATUSES = [
   "todo",
   "in_progress",

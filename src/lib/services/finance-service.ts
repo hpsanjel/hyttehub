@@ -18,7 +18,10 @@ import {
 import {
   expenseCreateSchema,
   settlementCreateSchema,
+  updateExpenseScopeSchema,
+  updatePoolMembersSchema,
 } from "@/lib/validations/finance";
+import type { ExpenseScope } from "@/constants";
 import { Expense } from "@/models/Expense";
 import { ExpenseSplit } from "@/models/ExpenseSplit";
 import { Settlement } from "@/models/Settlement";
@@ -76,13 +79,56 @@ export async function getExpenseWorkspaceData(tripId: string, userId: string) {
     splitsByExpense.set(eid, list);
   }
 
+  const excludedSet = new Set(
+    (trip.poolExcludedMemberIds ?? []).map((id) => id.toString())
+  );
+  const allMemberIds = memberList.map((m) => m.userId);
+  const selectedPoolIds = allMemberIds.filter((id) => !excludedSet.has(id));
+  const poolIncludedMemberIds =
+    selectedPoolIds.length > 0 ? selectedPoolIds : allMemberIds;
+
   // Primary trip currency expenses & settlements for settlement calculator
   const primaryExpenses = expenses.filter((e) => e.currency === trip.currency);
   const primarySettlements = settlements.filter((s) => s.currency === trip.currency);
 
-  const { balances, suggestions } = calculateBalancesAndSettlements(
-    memberList.map((m) => m.userId),
-    primaryExpenses.map((e) => {
+  const getScope = (e: { expenseScope?: ExpenseScope }): ExpenseScope =>
+    e.expenseScope ?? "shared_pool";
+
+  const sharedPoolExpenses = primaryExpenses.filter(
+    (e) => getScope(e) === "shared_pool"
+  );
+  const specificExpenses = primaryExpenses.filter(
+    (e) => getScope(e) === "specific"
+  );
+  const personalExpenses = primaryExpenses.filter(
+    (e) => getScope(e) === "personal"
+  );
+
+  const sharedPoolTotalMinor = sharedPoolExpenses.reduce(
+    (acc, e) => acc + e.amountMinor,
+    0
+  );
+  const personalTotalMinor = personalExpenses.reduce(
+    (acc, e) => acc + e.amountMinor,
+    0
+  );
+
+  const poolShares =
+    sharedPoolTotalMinor > 0 && poolIncludedMemberIds.length > 0
+      ? calculateEqualSplit(sharedPoolTotalMinor, poolIncludedMemberIds)
+      : [];
+
+  const ledgerEntries = [
+    ...sharedPoolExpenses.map((e, idx) => {
+      const payer = e.paidBy as unknown as { _id: mongoose.Types.ObjectId };
+      return {
+        currency: e.currency,
+        paidBy: payer._id.toString(),
+        amountMinor: e.amountMinor,
+        splits: idx === 0 ? poolShares : [],
+      };
+    }),
+    ...specificExpenses.map((e) => {
       const payer = e.paidBy as unknown as { _id: mongoose.Types.ObjectId };
       return {
         currency: e.currency,
@@ -94,6 +140,11 @@ export async function getExpenseWorkspaceData(tripId: string, userId: string) {
         })),
       };
     }),
+  ];
+
+  const { balances, suggestions } = calculateBalancesAndSettlements(
+    allMemberIds,
+    ledgerEntries,
     primarySettlements.map((s) => {
       const from = s.fromUserId as unknown as { _id: mongoose.Types.ObjectId };
       const to = s.toUserId as unknown as { _id: mongoose.Types.ObjectId };
@@ -107,17 +158,16 @@ export async function getExpenseWorkspaceData(tripId: string, userId: string) {
     trip.currency
   );
 
-  const totalSpentMinor = primaryExpenses.reduce(
-    (acc, e) => acc + e.amountMinor,
-    0
-  );
+  const totalSpentMinor =
+    sharedPoolTotalMinor +
+    specificExpenses.reduce((acc, e) => acc + e.amountMinor, 0);
   const totalMealEstimateMinor = meals.reduce(
     (acc, m) => acc + m.estimatedCostMinor,
     0
   );
 
   const categoryTotalsMap = new Map<string, number>();
-  for (const e of primaryExpenses) {
+  for (const e of [...sharedPoolExpenses, ...specificExpenses]) {
     categoryTotalsMap.set(
       e.category,
       (categoryTotalsMap.get(e.category) ?? 0) + e.amountMinor
@@ -128,6 +178,9 @@ export async function getExpenseWorkspaceData(tripId: string, userId: string) {
     tripCurrency: trip.currency,
     estimatedBudgetMinor: trip.estimatedBudgetMinor,
     totalSpentMinor,
+    sharedPoolTotalMinor,
+    personalTotalMinor,
+    poolIncludedMemberIds,
     totalMealEstimateMinor,
     remainingBudgetMinor: trip.estimatedBudgetMinor - totalSpentMinor,
     members: memberList,
@@ -160,11 +213,15 @@ export async function getExpenseWorkspaceData(tripId: string, userId: string) {
         paidBy: { id: payer._id.toString(), name: payer.name },
         expenseDate: e.expenseDate.toISOString(),
         category: e.category,
+        expenseScope: getScope(e),
         splitMethod: e.splitMethod,
         receiptUrl: e.receiptUrl,
         notes: e.notes,
         createdBy: e.createdBy.toString(),
-        splits: splitsByExpense.get(e._id.toString()) ?? [],
+        splits:
+          getScope(e) === "specific"
+            ? (splitsByExpense.get(e._id.toString()) ?? [])
+            : [],
       };
     }),
     settlements: settlements.map((s) => {
@@ -222,27 +279,40 @@ export async function createExpense(
     }
   }
 
+  const effectiveScope: ExpenseScope =
+    data.expenseScope ??
+    (data.splitMethod === "custom" ||
+    data.splitMethod === "percentage" ||
+    (uniqueParticipants.length > 0 && uniqueParticipants.length < memberSet.size)
+      ? "specific"
+      : "shared_pool");
+
   let computedSplits: Array<{
     userId: string;
     amountMinor: number;
     percentage?: number;
-  }>;
+  }> = [];
 
-  if (data.splitMethod === "equal" || data.splitMethod === "payer_shared") {
-    computedSplits = calculateEqualSplit(amountMinor, uniqueParticipants);
-  } else if (data.splitMethod === "custom") {
-    const customInput = (data.customSplits ?? [])
-      .filter((s) => uniqueParticipants.includes(s.userId))
-      .map((s) => ({
-        userId: s.userId,
-        amountMinor: parseToMinorUnits(s.amount || "0"),
-      }));
-    computedSplits = validateCustomSplit(amountMinor, customInput);
-  } else {
-    const pctInput = (data.percentageSplits ?? []).filter((s) =>
-      uniqueParticipants.includes(s.userId)
-    );
-    computedSplits = calculatePercentageSplit(amountMinor, pctInput);
+  if (effectiveScope === "specific") {
+    if (uniqueParticipants.length === 0) {
+      throw new Error("Select at least one participant for a specific split");
+    }
+    if (data.splitMethod === "equal" || data.splitMethod === "payer_shared") {
+      computedSplits = calculateEqualSplit(amountMinor, uniqueParticipants);
+    } else if (data.splitMethod === "custom") {
+      const customInput = (data.customSplits ?? [])
+        .filter((s) => uniqueParticipants.includes(s.userId))
+        .map((s) => ({
+          userId: s.userId,
+          amountMinor: parseToMinorUnits(s.amount || "0"),
+        }));
+      computedSplits = validateCustomSplit(amountMinor, customInput);
+    } else {
+      const pctInput = (data.percentageSplits ?? []).filter((s) =>
+        uniqueParticipants.includes(s.userId)
+      );
+      computedSplits = calculatePercentageSplit(amountMinor, pctInput);
+    }
   }
 
   const expenseId = await withOptionalTransaction(async (session) => {
@@ -257,7 +327,8 @@ export async function createExpense(
           paidBy: data.paidBy,
           expenseDate: parseDateOnly(data.expenseDate),
           category: data.category,
-          splitMethod: data.splitMethod,
+          expenseScope: effectiveScope,
+          splitMethod: effectiveScope === "specific" ? data.splitMethod : "equal",
           receiptFileId: data.receiptFileId || undefined,
           receiptUrl: data.receiptUrl || undefined,
           notes: data.notes,
@@ -269,16 +340,18 @@ export async function createExpense(
       session ? { session } : undefined
     );
 
-    await ExpenseSplit.insertMany(
-      computedSplits.map((s) => ({
-        tripId,
-        expenseId: expense._id,
-        userId: s.userId,
-        amountMinor: s.amountMinor,
-        percentage: s.percentage,
-      })),
-      session ? { session } : {}
-    );
+    if (computedSplits.length > 0) {
+      await ExpenseSplit.insertMany(
+        computedSplits.map((s) => ({
+          tripId,
+          expenseId: expense._id,
+          userId: s.userId,
+          amountMinor: s.amountMinor,
+          percentage: s.percentage,
+        })),
+        session ? { session } : {}
+      );
+    }
 
     if (data.receiptFileId) {
       await FileModel.updateOne(
@@ -451,4 +524,102 @@ export async function recordSettlement(
   }
 
   return { id: settlementId };
+}
+
+export async function updateTripPoolMembers(
+  tripId: string,
+  userId: string,
+  userName: string,
+  rawInput: unknown
+) {
+  const { trip } = await requireTripAccess(tripId, userId, "member");
+  const parsed = updatePoolMembersSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    throw new Error(parsed.error.issues[0]?.message || "Invalid member selection");
+  }
+
+  const members = await TripMember.find({ tripId }).select("userId").lean();
+  const validIds = new Set(members.map((m) => m.userId.toString()));
+  const includedSet = new Set(
+    parsed.data.includedMemberIds.filter((id) => validIds.has(id))
+  );
+
+  if (includedSet.size === 0) {
+    throw new Error("Select at least one trip member to split shared expenses");
+  }
+
+  const excludedIds = Array.from(validIds)
+    .filter((id) => !includedSet.has(id))
+    .map((id) => new mongoose.Types.ObjectId(id));
+
+  trip.poolExcludedMemberIds = excludedIds;
+  await trip.save();
+
+  await recordAuditLog({
+    tripId,
+    actorId: userId,
+    actorNameSnapshot: userName,
+    actionType: "pool_members_updated",
+    entityType: "trip",
+    entityId: tripId,
+    description: `${userName} updated shared expense split members (${includedSet.size} of ${validIds.size} selected)`,
+    metadata: {
+      includedCount: includedSet.size,
+      totalCount: validIds.size,
+    },
+  });
+
+  return {
+    includedMemberIds: Array.from(includedSet),
+  };
+}
+
+export async function updateExpenseScope(
+  tripId: string,
+  expenseId: string,
+  userId: string,
+  userName: string,
+  rawInput: unknown
+) {
+  const { role } = await requireTripAccess(tripId, userId, "member");
+  const expense = await Expense.findOne({ _id: expenseId, tripId });
+  if (!expense) throw new Error("Expense not found");
+
+  if (!canEditOrDeleteOwnResource(role, userId, expense.createdBy.toString())) {
+    throw new AuthorizationError(
+      "Only the creator or admins can update this expense",
+      403
+    );
+  }
+
+  const parsed = updateExpenseScopeSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    throw new Error("Invalid expense type");
+  }
+
+  const previousScope = expense.expenseScope ?? "shared_pool";
+  expense.expenseScope = parsed.data.expenseScope;
+  expense.splitMethod = "equal";
+
+  await withOptionalTransaction(async (session) => {
+    await expense.save(session ? { session } : undefined);
+    await ExpenseSplit.deleteMany(
+      { expenseId, tripId },
+      session ? { session } : undefined
+    );
+    await recordAuditLog({
+      tripId,
+      actorId: userId,
+      actorNameSnapshot: userName,
+      actionType: "expense_scope_updated",
+      entityType: "expense",
+      entityId: expenseId,
+      description: `${userName} changed "${expense.title}" from ${previousScope} to ${parsed.data.expenseScope}`,
+      previousValues: { expenseScope: previousScope },
+      newValues: { expenseScope: parsed.data.expenseScope },
+      session,
+    });
+  });
+
+  return { ok: true };
 }

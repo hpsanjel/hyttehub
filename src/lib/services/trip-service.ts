@@ -816,12 +816,12 @@ export async function getTripOverviewData(tripId: string, userId: string) {
       .lean(),
     ShoppingItem.find({ tripId }).select("status estimatedPriceMinor actualPriceMinor").lean(),
     Meal.find({ tripId }).select("name date mealType status estimatedCostMinor").sort({ date: 1 }).lean(),
-    Expense.find({ tripId }).select("amountMinor currency").lean(),
+    Expense.find({ tripId }).select("amountMinor currency expenseScope").lean(),
     Idea.countDocuments({ tripId }),
   ]);
 
   const totalSpentMinor = expenses
-    .filter((e) => e.currency === trip.currency)
+    .filter((e) => e.currency === trip.currency && e.expenseScope !== "personal")
     .reduce((acc, e) => acc + e.amountMinor, 0);
 
   const mealEstimateMinor = meals.reduce((acc, m) => acc + m.estimatedCostMinor, 0);

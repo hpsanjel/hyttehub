@@ -25,6 +25,7 @@ export interface ITrip extends Document {
   shareInviteCode?: string;
   shareInviteEnabled?: boolean;
   shareInviteRole?: "member" | "viewer";
+  poolExcludedMemberIds?: mongoose.Types.ObjectId[];
   archivedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -61,6 +62,7 @@ const TripSchema = new Schema<ITrip>(
       enum: ["member", "viewer"],
       default: "member",
     },
+    poolExcludedMemberIds: [{ type: Schema.Types.ObjectId, ref: "User" }],
     archivedAt: { type: Date },
   },
   { timestamps: true }

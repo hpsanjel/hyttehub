@@ -2,9 +2,11 @@ import mongoose, { Schema, type Document, type Model } from "mongoose";
 import {
   DEFAULT_CURRENCY,
   EXPENSE_CATEGORIES,
+  EXPENSE_SCOPES,
   SPLIT_METHODS,
   SUPPORTED_CURRENCIES,
   type ExpenseCategory,
+  type ExpenseScope,
   type SplitMethod,
   type SupportedCurrency,
 } from "@/constants";
@@ -19,6 +21,7 @@ export interface IExpense extends Document {
   paidBy: mongoose.Types.ObjectId;
   expenseDate: Date; // Date-only UTC midnight
   category: ExpenseCategory;
+  expenseScope: ExpenseScope;
   splitMethod: SplitMethod;
   receiptFileId?: mongoose.Types.ObjectId;
   receiptUrl?: string;
@@ -48,6 +51,12 @@ const ExpenseSchema = new Schema<IExpense>(
       type: String,
       enum: EXPENSE_CATEGORIES,
       default: "other",
+      required: true,
+    },
+    expenseScope: {
+      type: String,
+      enum: EXPENSE_SCOPES,
+      default: "shared_pool",
       required: true,
     },
     splitMethod: {

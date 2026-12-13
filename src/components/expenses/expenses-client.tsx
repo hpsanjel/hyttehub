@@ -12,12 +12,16 @@ import {
   CheckCircle2,
   Loader2,
   ExternalLink,
+  Users,
+  UserCheck,
+  Repeat,
 } from "lucide-react";
 import {
   EXPENSE_CATEGORIES,
   SPLIT_METHODS,
   SUPPORTED_CURRENCIES,
   type ExpenseCategory,
+  type ExpenseScope,
   type SplitMethod,
   type TripRole,
 } from "@/constants";
@@ -25,6 +29,8 @@ import {
   createExpenseAction,
   deleteExpenseAction,
   recordSettlementAction,
+  updateExpenseScopeAction,
+  updateTripPoolMembersAction,
 } from "@/actions/finance";
 import { canEditOrDeleteOwnResource, canParticipate } from "@/lib/roles";
 import { formatLabel } from "@/lib/utils";
@@ -59,6 +65,9 @@ interface WorkspaceData {
   tripCurrency: string;
   estimatedBudgetMinor: number;
   totalSpentMinor: number;
+  sharedPoolTotalMinor: number;
+  personalTotalMinor: number;
+  poolIncludedMemberIds: string[];
   totalMealEstimateMinor: number;
   remainingBudgetMinor: number;
   members: Array<{ userId: string; name: string }>;
@@ -88,6 +97,7 @@ interface WorkspaceData {
     paidBy: { id: string; name: string };
     expenseDate: string;
     category: ExpenseCategory;
+    expenseScope: ExpenseScope;
     splitMethod: SplitMethod;
     receiptUrl?: string;
     notes: string;
@@ -139,10 +149,14 @@ export function ExpensesClient({
     new Date().toISOString().slice(0, 10)
   );
   const [category, setCategory] = React.useState<ExpenseCategory>("food");
+  const [expenseScope, setExpenseScope] =
+    React.useState<ExpenseScope>("shared_pool");
   const [splitMethod, setSplitMethod] = React.useState<SplitMethod>("equal");
   const [participantIds, setParticipantIds] = React.useState<string[]>(
     data.members.map((m) => m.userId)
   );
+  const [savingPoolMembers, setSavingPoolMembers] = React.useState(false);
+  const [updatingScopeId, setUpdatingScopeId] = React.useState<string | null>(null);
   const [customAmounts, setCustomAmounts] = React.useState<Record<string, string>>({});
   const [percentages, setPercentages] = React.useState<Record<string, string>>({});
   const [receiptUrl, setReceiptUrl] = React.useState("");
@@ -176,16 +190,23 @@ export function ExpensesClient({
         paidBy,
         expenseDate,
         category,
-        splitMethod,
-        participantIds,
-        customSplits: participantIds.map((uid) => ({
-          userId: uid,
-          amount: customAmounts[uid] || "0",
-        })),
-        percentageSplits: participantIds.map((uid) => ({
-          userId: uid,
-          percentage: Number(percentages[uid] || 0),
-        })),
+        expenseScope,
+        splitMethod: expenseScope === "specific" ? splitMethod : "equal",
+        participantIds: expenseScope === "specific" ? participantIds : [],
+        customSplits:
+          expenseScope === "specific"
+            ? participantIds.map((uid) => ({
+                userId: uid,
+                amount: customAmounts[uid] || "0",
+              }))
+            : undefined,
+        percentageSplits:
+          expenseScope === "specific"
+            ? participantIds.map((uid) => ({
+                userId: uid,
+                percentage: Number(percentages[uid] || 0),
+              }))
+            : undefined,
         receiptFileId,
         receiptUrl,
         notes,
@@ -199,6 +220,7 @@ export function ExpensesClient({
       setExpenseOpen(false);
       setTitle("");
       setAmount("");
+      setExpenseScope("shared_pool");
       setReceiptUrl("");
       setReceiptFileId("");
       setNotes("");
@@ -242,6 +264,83 @@ export function ExpensesClient({
     .filter((e) => (categoryFilter === "all" ? true : e.category === categoryFilter))
     .filter((e) => (memberFilter === "all" ? true : e.paidBy.id === memberFilter));
 
+  const poolCount = data.poolIncludedMemberIds.length;
+  const perPoolShareMinor =
+    poolCount > 0 ? Math.round(data.sharedPoolTotalMinor / poolCount) : 0;
+  const excludedPaidMemberExists = data.balances.some(
+    (b) =>
+      !data.poolIncludedMemberIds.includes(b.userId) && b.paidMinor > 0
+  );
+
+  async function handleTogglePoolMember(userId: string) {
+    if (!canEdit || savingPoolMembers) return;
+    const isIncluded = data.poolIncludedMemberIds.includes(userId);
+    const nextIds = isIncluded
+      ? data.poolIncludedMemberIds.filter((id) => id !== userId)
+      : [...data.poolIncludedMemberIds, userId];
+
+    if (nextIds.length === 0) {
+      toast.error("At least one member must remain in the shared split");
+      return;
+    }
+
+    setSavingPoolMembers(true);
+    try {
+      const res = await updateTripPoolMembersAction(tripId, nextIds);
+      if ("error" in res && res.error) {
+        toast.error(res.error);
+        return;
+      }
+      toast.success("Shared split members updated");
+      router.refresh();
+    } finally {
+      setSavingPoolMembers(false);
+    }
+  }
+
+  async function handleSelectAllPoolMembers() {
+    if (!canEdit || savingPoolMembers) return;
+    setSavingPoolMembers(true);
+    try {
+      const res = await updateTripPoolMembersAction(
+        tripId,
+        data.members.map((m) => m.userId)
+      );
+      if ("error" in res && res.error) {
+        toast.error(res.error);
+        return;
+      }
+      toast.success("All members included in shared split");
+      router.refresh();
+    } finally {
+      setSavingPoolMembers(false);
+    }
+  }
+
+  async function handleToggleExpenseScope(
+    expenseId: string,
+    currentScope: ExpenseScope
+  ) {
+    const nextScope: "shared_pool" | "personal" =
+      currentScope === "personal" ? "shared_pool" : "personal";
+    setUpdatingScopeId(expenseId);
+    try {
+      const res = await updateExpenseScopeAction(tripId, expenseId, nextScope);
+      if ("error" in res && res.error) {
+        toast.error(res.error);
+        return;
+      }
+      toast.success(
+        nextScope === "personal"
+          ? "Marked as personal (excluded from split)"
+          : "Moved to shared trip pool"
+      );
+      router.refresh();
+    } finally {
+      setUpdatingScopeId(null);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -279,10 +378,15 @@ export function ExpensesClient({
         </Card>
         <Card>
           <CardContent className="p-5">
-            <p className="text-xs text-muted-foreground">Actual Spending</p>
+            <p className="text-xs text-muted-foreground">Shared Trip Spending</p>
             <p className="text-xl font-bold mt-1">
               {formatCurrency(data.totalSpentMinor, data.tripCurrency)}
             </p>
+            {data.personalTotalMinor > 0 ? (
+              <p className="text-[11px] text-muted-foreground mt-1">
+                + {formatCurrency(data.personalTotalMinor, data.tripCurrency)} personal (not split)
+              </p>
+            ) : null}
           </CardContent>
         </Card>
         <Card>
@@ -316,7 +420,78 @@ export function ExpensesClient({
               Net balance = paid - owed + settlements paid - settlements received
             </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-3">
+          <CardContent className="space-y-4">
+            {/* End-of-Trip Shared Pool Selector */}
+            <div className="rounded-xl border border-primary/20 bg-secondary/35 p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                    <Users className="h-3.5 w-3.5 text-primary" />
+                    Shared Trip Pool ({poolCount} of {data.members.length} paying shares)
+                  </p>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Pool total{" "}
+                    <strong className="text-foreground">
+                      {formatCurrency(data.sharedPoolTotalMinor, data.tripCurrency)}
+                    </strong>
+                    {poolCount > 0 ? (
+                      <>
+                        {" "}
+                        ·{" "}
+                        <strong className="text-primary">
+                          ~{formatCurrency(perPoolShareMinor, data.tripCurrency)}
+                        </strong>{" "}
+                        / selected member
+                      </>
+                    ) : null}
+                  </p>
+                </div>
+                {canEdit && poolCount < data.members.length ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs"
+                    disabled={savingPoolMembers}
+                    onClick={handleSelectAllPoolMembers}
+                  >
+                    <UserCheck className="h-3.5 w-3.5" />
+                    Select all
+                  </Button>
+                ) : null}
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {data.members.map((m) => {
+                  const selected = data.poolIncludedMemberIds.includes(m.userId);
+                  return (
+                    <button
+                      key={m.userId}
+                      type="button"
+                      disabled={!canEdit || savingPoolMembers}
+                      onClick={() => void handleTogglePoolMember(m.userId)}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                        selected
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-border bg-card text-muted-foreground hover:text-foreground"
+                      } ${canEdit ? "cursor-pointer" : "cursor-default"}`}
+                    >
+                      <span>{m.name}</span>
+                      <span className="opacity-75">{selected ? "1×" : "0×"}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <p className="text-[11px] text-muted-foreground">
+                Everyone is selected by default. Uncheck duplicate family members so shared
+                expenses split only among paying shares.
+                {excludedPaidMemberExists
+                  ? " Unchecked members still retain credit for shared receipts they paid."
+                  : ""}
+              </p>
+            </div>
+
             {data.balances.map((b) => (
               <div
                 key={b.userId}
@@ -472,20 +647,31 @@ export function ExpensesClient({
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-semibold text-sm">{exp.title}</span>
                         <Badge variant="secondary">{formatLabel(exp.category)}</Badge>
-                        <Badge variant="outline">{formatLabel(exp.splitMethod)}</Badge>
+                        {exp.expenseScope === "shared_pool" ? (
+                          <Badge variant="success">Shared Pool</Badge>
+                        ) : exp.expenseScope === "personal" ? (
+                          <Badge variant="muted">Personal · Not split</Badge>
+                        ) : (
+                          <Badge variant="outline">
+                            Specific · {formatLabel(exp.splitMethod)}
+                          </Badge>
+                        )}
                       </div>
                       <p className="text-xs text-muted-foreground">
                         Paid by <strong className="text-foreground">{exp.paidBy.name}</strong>{" "}
                         on {formatDateOnly(exp.expenseDate)}
                       </p>
                       <p className="text-xs text-muted-foreground">
-                        Split:{" "}
-                        {exp.splits
-                          .map(
-                            (s) =>
-                              `${s.userName} (${formatCurrency(s.amountMinor, exp.currency)})`
-                          )
-                          .join(", ")}
+                        {exp.expenseScope === "shared_pool"
+                          ? "Included in the shared trip pool (split equally among selected members)."
+                          : exp.expenseScope === "personal"
+                            ? "Personal expense — excluded from group splitting."
+                            : `Split: ${exp.splits
+                                .map(
+                                  (s) =>
+                                    `${s.userName} (${formatCurrency(s.amountMinor, exp.currency)})`
+                                )
+                                .join(", ")}`}
                       </p>
                       {exp.receiptUrl ? (
                         <a
@@ -501,10 +687,26 @@ export function ExpensesClient({
                       ) : null}
                     </div>
 
-                    <div className="flex items-center gap-3 shrink-0">
+                    <div className="flex items-center gap-2 shrink-0">
                       <span className="text-base font-bold">
                         {formatCurrency(exp.amountMinor, exp.currency)}
                       </span>
+                      {canDelete && exp.expenseScope !== "specific" ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-8 text-xs"
+                          disabled={updatingScopeId === exp.id}
+                          onClick={() =>
+                            void handleToggleExpenseScope(exp.id, exp.expenseScope)
+                          }
+                          title="Switch between Shared Pool and Personal"
+                        >
+                          <Repeat className="h-3 w-3" />
+                          {exp.expenseScope === "personal" ? "Make Shared" : "Make Personal"}
+                        </Button>
+                      ) : null}
                       {canDelete ? (
                         <Button
                           variant="ghost"
@@ -606,7 +808,7 @@ export function ExpensesClient({
               </div>
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-3">
+            <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label htmlFor="exp-payer">Paid by</Label>
                 <Select
@@ -635,77 +837,121 @@ export function ExpensesClient({
                   ))}
                 </Select>
               </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="exp-split">Split method</Label>
-                <Select
-                  id="exp-split"
-                  value={splitMethod}
-                  onChange={(e) => setSplitMethod(e.target.value as SplitMethod)}
-                >
-                  {SPLIT_METHODS.map((s) => (
-                    <option key={s} value={s}>
-                      {formatLabel(s)}
-                    </option>
-                  ))}
-                </Select>
-              </div>
             </div>
 
             <div className="space-y-2">
-              <Label>Participants</Label>
-              <div className="space-y-2 rounded-xl border border-border p-3">
-                {data.members.map((m) => {
-                  const checked = participantIds.includes(m.userId);
-                  return (
-                    <div
-                      key={m.userId}
-                      className="flex items-center justify-between gap-2 text-sm"
-                    >
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleParticipant(m.userId)}
-                          className="h-4 w-4 accent-primary"
-                        />
-                        <span>{m.name}</span>
-                      </label>
-                      {checked && splitMethod === "custom" ? (
-                        <Input
-                          className="w-28 h-8 text-xs"
-                          placeholder="0.00"
-                          value={customAmounts[m.userId] || ""}
-                          onChange={(e) =>
-                            setCustomAmounts((prev) => ({
-                              ...prev,
-                              [m.userId]: e.target.value,
-                            }))
-                          }
-                        />
-                      ) : null}
-                      {checked && splitMethod === "percentage" ? (
-                        <div className="flex items-center gap-1">
-                          <Input
-                            className="w-20 h-8 text-xs"
-                            type="number"
-                            step="0.01"
-                            placeholder="25"
-                            value={percentages[m.userId] || ""}
-                            onChange={(e) =>
-                              setPercentages((prev) => ({
-                                ...prev,
-                                [m.userId]: e.target.value,
-                              }))
-                            }
-                          />
-                          <span className="text-xs text-muted-foreground">%</span>
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                })}
+              <Label>How should this expense be treated?</Label>
+              <div className="grid grid-cols-3 gap-2">
+                {[
+                  {
+                    value: "shared_pool" as const,
+                    title: "Shared Pool",
+                    desc: "Split equally at end",
+                  },
+                  {
+                    value: "personal" as const,
+                    title: "Personal",
+                    desc: "Not split (own item)",
+                  },
+                  {
+                    value: "specific" as const,
+                    title: "Specific",
+                    desc: "Custom people/split",
+                  },
+                ].map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setExpenseScope(opt.value)}
+                    className={`rounded-xl border p-2.5 text-left transition-colors cursor-pointer ${
+                      expenseScope === opt.value
+                        ? "border-primary bg-secondary text-foreground"
+                        : "border-border bg-card text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    <p className="text-xs font-semibold">{opt.title}</p>
+                    <p className="text-[11px] leading-tight mt-0.5 opacity-85">
+                      {opt.desc}
+                    </p>
+                  </button>
+                ))}
               </div>
             </div>
+
+            {expenseScope === "specific" ? (
+              <>
+                <div className="space-y-1.5">
+                  <Label htmlFor="exp-split">Split method</Label>
+                  <Select
+                    id="exp-split"
+                    value={splitMethod}
+                    onChange={(e) => setSplitMethod(e.target.value as SplitMethod)}
+                  >
+                    {SPLIT_METHODS.map((s) => (
+                      <option key={s} value={s}>
+                        {formatLabel(s)}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+
+                <div className="space-y-2">
+                  <Label>Participants</Label>
+                  <div className="space-y-2 rounded-xl border border-border p-3">
+                    {data.members.map((m) => {
+                      const checked = participantIds.includes(m.userId);
+                      return (
+                        <div
+                          key={m.userId}
+                          className="flex items-center justify-between gap-2 text-sm"
+                        >
+                          <label className="flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleParticipant(m.userId)}
+                              className="h-4 w-4 accent-primary"
+                            />
+                            <span>{m.name}</span>
+                          </label>
+                          {checked && splitMethod === "custom" ? (
+                            <Input
+                              className="w-28 h-8 text-xs"
+                              placeholder="0.00"
+                              value={customAmounts[m.userId] || ""}
+                              onChange={(e) =>
+                                setCustomAmounts((prev) => ({
+                                  ...prev,
+                                  [m.userId]: e.target.value,
+                                }))
+                              }
+                            />
+                          ) : null}
+                          {checked && splitMethod === "percentage" ? (
+                            <div className="flex items-center gap-1">
+                              <Input
+                                className="w-20 h-8 text-xs"
+                                type="number"
+                                step="0.01"
+                                placeholder="25"
+                                value={percentages[m.userId] || ""}
+                                onChange={(e) =>
+                                  setPercentages((prev) => ({
+                                    ...prev,
+                                    [m.userId]: e.target.value,
+                                  }))
+                                }
+                              />
+                              <span className="text-xs text-muted-foreground">%</span>
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            ) : null}
 
             <div className="space-y-1.5">
               <Label>Receipt attachment (optional)</Label>

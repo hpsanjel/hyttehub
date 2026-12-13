@@ -8,10 +8,7 @@ import {
 import { recordAuditLog } from "@/lib/audit";
 import { createNotification, notifyTripMembers } from "@/lib/notifications";
 import { getTripDateRange, parseDateOnly } from "@/lib/utils/dates";
-import {
-  calculateEqualSplit,
-  parseToMinorUnits,
-} from "@/lib/utils/money";
+import { parseToMinorUnits } from "@/lib/utils/money";
 import {
   mealSchema,
   recipeSchema,
@@ -23,7 +20,6 @@ import { ShoppingItem } from "@/models/ShoppingItem";
 import { TripMember } from "@/models/TripMember";
 import { Reaction } from "@/models/Reaction";
 import { Expense } from "@/models/Expense";
-import { ExpenseSplit } from "@/models/ExpenseSplit";
 import type { ShoppingStatus } from "@/constants";
 
 function roundQuantity(qty: number): number {
@@ -676,10 +672,6 @@ export async function createExpenseFromShoppingItems(
     throw new Error("Expense amount must be greater than zero");
   }
 
-  const members = await TripMember.find({ tripId }).select("userId").lean();
-  const participantIds = members.map((m) => m.userId.toString());
-  const splits = calculateEqualSplit(amountMinor, participantIds);
-
   const expenseId = await withOptionalTransaction(async (session) => {
     const [expense] = await Expense.create(
       [
@@ -691,22 +683,13 @@ export async function createExpenseFromShoppingItems(
           paidBy: userId,
           expenseDate: parseDateOnly(new Date().toISOString().slice(0, 10)),
           category: "food",
+          expenseScope: "shared_pool",
           splitMethod: "equal",
           linkedShoppingItemIds: itemIds,
           createdBy: userId,
         },
       ],
       session ? { session } : undefined
-    );
-
-    await ExpenseSplit.insertMany(
-      splits.map((s) => ({
-        tripId,
-        expenseId: expense._id,
-        userId: s.userId,
-        amountMinor: s.amountMinor,
-      })),
-      session ? { session } : {}
     );
 
     await ShoppingItem.updateMany(

@@ -33,7 +33,10 @@ import {
   createExpense,
   getExpenseWorkspaceData,
   recordSettlement,
+  updateExpenseScope,
+  updateTripPoolMembers,
 } from "@/lib/services/finance-service";
+import { Expense } from "@/models/Expense";
 import { User } from "@/models/User";
 import { ActivityLog } from "@/models/ActivityLog";
 import { FileModel } from "@/models/File";
@@ -366,5 +369,119 @@ describe("HytteHub Core Backend Integration", () => {
     await expect(
       joinTripByShareCode(rotated.code!, owner._id.toString(), owner.name)
     ).rejects.toThrow("invalid or has been turned off");
+  });
+
+  it("pools shared and legacy expenses, excludes personal items, and splits among selected members", async () => {
+    const astrid = await User.create({
+      name: "Astrid",
+      email: "astrid-pool@test.no",
+      passwordHash: await hashPassword("Pass1234!"),
+      emailVerified: true,
+    });
+    const erik = await User.create({
+      name: "Erik (Family)",
+      email: "erik-pool@test.no",
+      passwordHash: await hashPassword("Pass1234!"),
+      emailVerified: true,
+    });
+    const lars = await User.create({
+      name: "Lars",
+      email: "lars-pool@test.no",
+      passwordHash: await hashPassword("Pass1234!"),
+      emailVerified: true,
+    });
+
+    const trip = await createTrip(astrid._id.toString(), astrid.name, {
+      name: "Hemsedal Pool Test",
+      destination: "Hemsedal",
+      startDate: "2027-07-01",
+      endDate: "2027-07-04",
+      estimatedBudget: "5000",
+      currency: "NOK",
+    });
+
+    // Legacy expense created before Erik joined & without expenseScope field
+    await Expense.collection.insertOne({
+      tripId: new mongoose.Types.ObjectId(trip.id),
+      title: "Legacy Cabin Booking",
+      description: "",
+      amountMinor: 100000, // 1000 NOK
+      currency: "NOK",
+      paidBy: astrid._id,
+      expenseDate: new Date("2027-07-01T00:00:00Z"),
+      category: "accommodation",
+      splitMethod: "equal",
+      notes: "",
+      linkedShoppingItemIds: [],
+      linkedMealIds: [],
+      createdBy: astrid._id,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    // Enable share link and let Erik & Lars join afterward
+    const share = await configureTripShareInvite(
+      trip.id,
+      astrid._id.toString(),
+      astrid.name,
+      { enabled: true, role: "member" }
+    );
+    await joinTripByShareCode(share.code!, erik._id.toString(), erik.name);
+    await joinTripByShareCode(share.code!, lars._id.toString(), lars.name);
+
+    // Lars adds a shared grocery expense (500 NOK) and a personal drink expense (200 NOK)
+    await createExpense(trip.id, lars._id.toString(), lars.name, {
+      title: "Groceries",
+      amount: "500.00",
+      currency: "NOK",
+      paidBy: lars._id.toString(),
+      expenseDate: "2027-07-02",
+      category: "food",
+      expenseScope: "shared_pool",
+    });
+    const personalExp = await createExpense(trip.id, lars._id.toString(), lars.name, {
+      title: "Own Craft Beer",
+      amount: "200.00",
+      currency: "NOK",
+      paidBy: lars._id.toString(),
+      expenseDate: "2027-07-02",
+      category: "food",
+      expenseScope: "personal",
+    });
+
+    // By default all 3 are selected: 1500 NOK / 3 = 500 NOK each (personal 200 excluded)
+    const allSelected = await getExpenseWorkspaceData(trip.id, astrid._id.toString());
+    expect(allSelected.sharedPoolTotalMinor).toBe(150000);
+    expect(allSelected.personalTotalMinor).toBe(20000);
+    expect(allSelected.poolIncludedMemberIds).toHaveLength(3);
+    expect(allSelected.balances.find((b) => b.userId === lars._id.toString())?.netBalanceMinor).toBe(0);
+    expect(allSelected.balances.find((b) => b.userId === astrid._id.toString())?.netBalanceMinor).toBe(50000);
+
+    // Exclude Erik (duplicate family member) -> 1500 NOK split equally between Astrid & Lars (750 each)
+    await updateTripPoolMembers(trip.id, astrid._id.toString(), astrid.name, {
+      includedMemberIds: [astrid._id.toString(), lars._id.toString()],
+    });
+    const familyExcluded = await getExpenseWorkspaceData(trip.id, astrid._id.toString());
+    expect(familyExcluded.poolIncludedMemberIds).toEqual([
+      astrid._id.toString(),
+      lars._id.toString(),
+    ]);
+    expect(familyExcluded.suggestions).toEqual([
+      {
+        fromUserId: lars._id.toString(),
+        fromName: "Lars",
+        toUserId: astrid._id.toString(),
+        toName: "Astrid",
+        amountMinor: 25000, // Lars paid 500, owes 750 -> owes Astrid 250
+      },
+    ]);
+
+    // Switching personal expense to shared_pool updates the pool immediately
+    await updateExpenseScope(trip.id, personalExp.id, lars._id.toString(), lars.name, {
+      expenseScope: "shared_pool",
+    });
+    const afterToggle = await getExpenseWorkspaceData(trip.id, astrid._id.toString());
+    expect(afterToggle.sharedPoolTotalMinor).toBe(170000);
+    expect(afterToggle.personalTotalMinor).toBe(0);
   });
 });
